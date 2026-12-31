@@ -20,14 +20,15 @@
 # Variables opcionales:
 #   CODEGRAPH_FORK_DIR         clon local del fork (por defecto /home/lmex89/probe/codegraph-fork)
 #   CODEGRAPH_FORK_CLONE_DIR   carpeta para clonar el fork si falta el local (por defecto ~/.local/share/codegraph-fork)
-#   CODEGRAPH_NODE              binario de node a usar (por defecto: /usr/bin/node o `node` si es soportado;
-#                                compilar requiere Node 22.12+ y <25, ejecutar desde fuente 22.5+ y <25)
+#   CODEGRAPH_NODE              binario de node a usar (por defecto: /usr/bin/node o algún `node` del PATH que sirva;
+#                                compilar requiere Node 22.12+ y <25, ejecutar desde fuente 22.13+ y <25)
 
 set -euo pipefail
 
 # Requisitos de CodeGraph corrido desde fuente (sin el runtime empaquetado):
 # - compilar: devEngines en package.json exige Node >= 22.12.0 (npm 9 no lo valida)
-# - ejecutar: node:sqlite exige Node >= 22.5.0
+# - ejecutar: node:sqlite sin flag y StatementSync.iterate exigen Node >= 22.13.0
+#   (22.5–22.12 necesita --experimental-sqlite y no tiene iterate)
 # - ambos: la CLI bloquea Node >= 25 (ver src/bin/node-version-check.ts)
 node_version() {
   "$1" -p 'process.versions.node' 2>/dev/null
@@ -158,24 +159,34 @@ if [ -n "$(find "$FORK_DIR/src" -newer "$CLI" -print -quit 2>/dev/null || true)"
   echo "Aviso: dist/ es más antiguo que src/; si quieres los últimos cambios ejecuta 'npm run build' en $FORK_DIR." >&2
 fi
 
-is_runnable_node() {
-  [ -n "$1" ] && [ -x "$1" ] && node_supported "$1" 22 5 && "$1" "$CLI" --version >/dev/null 2>&1
+node_has_sqlite() {
+  "$1" -e 'const s = require("node:sqlite"); const db = new s.DatabaseSync(":memory:"); if (typeof db.prepare("SELECT 1").iterate !== "function") process.exit(1);' >/dev/null 2>&1
 }
 
-NODE_BIN="${CODEGRAPH_NODE:-}"
+is_runnable_node() {
+  [ -n "$1" ] && [ -x "$1" ] && node_supported "$1" 22 13 && node_has_sqlite "$1" && "$1" "$CLI" --version >/dev/null 2>&1
+}
+
+node_candidates() {
+  if [ -n "${CODEGRAPH_NODE:-}" ]; then
+    printf '%s\n' "$CODEGRAPH_NODE"
+    return
+  fi
+  printf '%s\n' /usr/bin/node
+  type -ap node 2>/dev/null || true
+}
+
+NODE_BIN=""
+while IFS= read -r candidate; do
+  if is_runnable_node "$candidate"; then
+    NODE_BIN="$candidate"
+    break
+  fi
+done < <(node_candidates)
 if [ -z "$NODE_BIN" ]; then
-  FALLBACK_NODE="$(command -v node 2>/dev/null || true)"
-  for candidate in /usr/bin/node "$FALLBACK_NODE"; do
-    if is_runnable_node "$candidate"; then
-      NODE_BIN="$candidate"
-      break
-    fi
-  done
-fi
-if ! is_runnable_node "$NODE_BIN"; then
-  echo "Error: no encontré un Node soportado para ejecutar CodeGraph (requiere Node 22.5+ y <25)." >&2
+  echo "Error: no encontré un Node soportado para ejecutar CodeGraph (requiere Node 22.13+ y <25 con node:sqlite)." >&2
   echo "Node en PATH: $(command -v node 2>/dev/null || echo 'ninguno') ($(node --version 2>/dev/null || echo 'desconocido'))" >&2
-  echo "Prueba: CODEGRAPH_NODE=/usr/bin/node $0 \"$FORK_URL\"" >&2
+  echo "Prueba: CODEGRAPH_NODE=/ruta/a/node22 $0 \"$FORK_URL\"" >&2
   exit 1
 fi
 
