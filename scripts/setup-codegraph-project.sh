@@ -20,9 +20,31 @@
 # Variables opcionales:
 #   CODEGRAPH_FORK_DIR         clon local del fork (por defecto /home/lmex89/probe/codegraph-fork)
 #   CODEGRAPH_FORK_CLONE_DIR   carpeta para clonar el fork si falta el local (por defecto ~/.local/share/codegraph-fork)
-#   CODEGRAPH_NODE              binario de node a usar (por defecto: /usr/bin/node o `node` si es soportado)
+#   CODEGRAPH_NODE              binario de node a usar (por defecto: /usr/bin/node o `node` si es soportado;
+#                                compilar requiere Node 22.12+ y <25, ejecutar desde fuente 22.5+ y <25)
 
 set -euo pipefail
+
+# Requisitos de CodeGraph corrido desde fuente (sin el runtime empaquetado):
+# - compilar: devEngines en package.json exige Node >= 22.12.0 (npm 9 no lo valida)
+# - ejecutar: node:sqlite exige Node >= 22.5.0
+# - ambos: la CLI bloquea Node >= 25 (ver src/bin/node-version-check.ts)
+node_version() {
+  "$1" -p 'process.versions.node' 2>/dev/null
+}
+
+node_version_at_least() {
+  local major minor rest
+  IFS=. read -r major minor rest <<< "$1"
+  [ "$major" -gt "$2" ] || { [ "$major" -eq "$2" ] && [ "$minor" -ge "$3" ]; }
+}
+
+node_supported() {
+  local bin="$1" version major
+  version="$(node_version "$bin")" || return 1
+  major="${version%%.*}"
+  [ "$major" -lt 25 ] && node_version_at_least "$version" "$2" "$3"
+}
 
 DEFAULT_FORK_URL="https://github.com/Lmex89/codegraph"
 
@@ -109,6 +131,11 @@ if [ ! -f "$CLI" ]; then
       echo "Error: no encontré Node para compilar el fork." >&2
       exit 1
     fi
+    if ! node_supported "$BUILD_NODE" 22 12; then
+      echo "Error: para compilar el fork se requiere Node 22.12+ y <25; $BUILD_NODE es $("$BUILD_NODE" --version 2>/dev/null || echo 'desconocido')." >&2
+      echo "Probá: CODEGRAPH_NODE=/ruta/a/node22 $0 \"$FORK_URL\"" >&2
+      exit 1
+    fi
     echo "Compilando el fork con $BUILD_NODE ($("$BUILD_NODE" --version))..."
     if ! (
       cd "$FORK_DIR"
@@ -131,18 +158,23 @@ if [ -n "$(find "$FORK_DIR/src" -newer "$CLI" -print -quit 2>/dev/null || true)"
   echo "Aviso: dist/ es más antiguo que src/; si quieres los últimos cambios ejecuta 'npm run build' en $FORK_DIR." >&2
 fi
 
+is_runnable_node() {
+  [ -n "$1" ] && [ -x "$1" ] && node_supported "$1" 22 5 && "$1" "$CLI" --version >/dev/null 2>&1
+}
+
 NODE_BIN="${CODEGRAPH_NODE:-}"
 if [ -z "$NODE_BIN" ]; then
   FALLBACK_NODE="$(command -v node 2>/dev/null || true)"
   for candidate in /usr/bin/node "$FALLBACK_NODE"; do
-    if [ -n "$candidate" ] && [ -x "$candidate" ] && "$candidate" "$CLI" --version >/dev/null 2>&1; then
+    if is_runnable_node "$candidate"; then
       NODE_BIN="$candidate"
       break
     fi
   done
 fi
-if [ -z "$NODE_BIN" ] || ! "$NODE_BIN" "$CLI" --version >/dev/null 2>&1; then
-  echo "Error: no encontré un Node soportado para ejecutar CodeGraph (¿Node 26?)." >&2
+if ! is_runnable_node "$NODE_BIN"; then
+  echo "Error: no encontré un Node soportado para ejecutar CodeGraph (requiere Node 22.5+ y <25)." >&2
+  echo "Node en PATH: $(command -v node 2>/dev/null || echo 'ninguno') ($(node --version 2>/dev/null || echo 'desconocido'))" >&2
   echo "Prueba: CODEGRAPH_NODE=/usr/bin/node $0 \"$FORK_URL\"" >&2
   exit 1
 fi
